@@ -136,6 +136,26 @@ This command starts an iterative development loop where:
 - Intermediate progress checks (e.g., verifying a stage before starting the next) should use manual `ask-codex` calls, not round boundaries.
 - Only write `round-N-summary.md` and attempt to exit when you believe ALL tasks in the plan are done.
 
+## Background Processes and Review Triggering
+
+The Stop hook that launches Codex review **short-circuits whenever this session still has pending background work**. At the moment you attempt to exit, the hook scans the transcript for background tasks that have not yet reported completion — a `Bash` call started with `run_in_background=true`, or an `Agent`/subagent dispatched with `run_in_background=true`. If it finds any, it allows the stop, drops a `bg-pending.marker`, and **skips the summary review and the code review entirely**. You will see a message like:
+
+> RLCR loop active. N background task(s) still running - stop allowed naturally; loop has NOT terminated and will resume on completion.
+
+The loop is now *parked*: it advances only when a later stop fires with zero pending background tasks. A background process that never exits on its own (a watcher, a dev server, a `tail -f`, a hung or forgotten job) keeps the loop parked indefinitely, and **no review is ever launched**.
+
+Because of this, follow two rules at every round boundary:
+
+1. **Shut down all background processes before you exit.** When you believe the round is done and are about to write `round-N-summary.md` and stop, first make sure every background task you started this round has actually terminated — stop background agents and kill (or wait out) background shells so that each one has reported completion in the transcript. Do not leave anything running in the background across a round boundary. Only stop once the session has zero pending background tasks; otherwise the hook short-circuits and Codex never reviews your work.
+
+2. **If a review stays pending for ~10 minutes with no response, trigger it yourself.** If you have stopped and no Codex review has started and no feedback has arrived within roughly 10 minutes — the loop looks parked (you saw the "background task(s) still running" message, or the review simply never began) — do not keep waiting. First confirm every background process is terminated, then manually re-run the stop gate to force the review from within the same phase logic:
+
+   ```bash
+   "${CLAUDE_PLUGIN_ROOT}/scripts/rlcr-stop-gate.sh"
+   ```
+
+   This re-enters the same hook logic and phase transitions the automatic hook uses. Exit code `10` means the gate blocked (follow the printed reason and continue the loop); exit code `0` means the stop was allowed. If the gate still reports pending background tasks, a background job is still alive — find and kill it, then re-run the gate so the review can proceed.
+
 ## Goal Tracker System
 
 This loop uses a **Goal Tracker** to prevent goal drift across iterations:
@@ -164,6 +184,7 @@ This loop uses a **Goal Tracker** to prevent goal drift across iterations:
 3. **Be thorough**: Include details about what was implemented, files changed, and tests added
 4. **No cheating**: Do not try to exit the loop by editing state files or running cancel commands
 5. **Trust the process**: Codex's feedback helps improve the implementation
+6. **Clear background work before exit**: Terminate every background process before you stop, or the Codex review will not trigger — see the **Background Processes and Review Triggering** section. If a review stays pending ~10 minutes with no response, re-run the stop gate yourself to force it.
 
 ## BitLesson Workflow (Project Level)
 
